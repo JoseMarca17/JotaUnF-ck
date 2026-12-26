@@ -12,7 +12,7 @@ from rich.table import Table
 from rich.text import Text
 
 from juf import __version__
-from juf.core import analyze, classic, hashes, magic, recipes, registry, xor
+from juf.core import analyze, classic, ecdsa_ctf, hashes, magic, recipes, registry, rsa_ctf, xor
 from juf.utils.banner import banner
 from juf.utils.io import read_input, write_output
 
@@ -24,11 +24,15 @@ xor_app = typer.Typer(help="Operaciones y ataques de XOR (1-byte, multi-byte, kn
 classic_app = typer.Typer(help="Cifrados clasicos y crackeo automatico")
 analyze_app = typer.Typer(help="Analisis binario y de texto (entropy, freq, strings, hexdump)")
 recipe_app = typer.Typer(help="Recetas guardadas estilo CyberChef")
+rsa_app = typer.Typer(help="Ataques y utilidades RSA de CTF (small e, Wiener, Fermat, Pollard, common-mod)")
+ecdsa_app = typer.Typer(help="Ataques y utilidades ECDSA de CTF (nonce reuse, known nonce)")
 
 app.add_typer(xor_app, name="xor")
 app.add_typer(classic_app, name="classic")
 app.add_typer(analyze_app, name="analyze")
 app.add_typer(recipe_app, name="recipe")
+app.add_typer(rsa_app, name="rsa")
+app.add_typer(ecdsa_app, name="ecdsa")
 
 console = Console()
 err_console = Console(stderr=True)
@@ -769,6 +773,180 @@ def analyze_hexdump_cmd(
 ) -> None:
     raw = read_input(data=data, filepath=file)
     console.print(analyze.hexdump(raw, max_bytes=max_bytes))
+
+
+# ---------------------------------------------------------------------------
+# Subcomandos: rsa
+# ---------------------------------------------------------------------------
+
+def _print_rsa_result(res: rsa_ctf.RsaResult) -> None:
+    lines = Text()
+    lines.append("Método:    ", style="bold bright_magenta")
+    lines.append(f"{res.method}\n", style="green")
+    if res.p is not None and res.q is not None:
+        lines.append("p:         ", style="bold bright_magenta")
+        lines.append(f"{res.p}\n", style="yellow")
+        lines.append("q:         ", style="bold bright_magenta")
+        lines.append(f"{res.q}\n", style="yellow")
+    if res.d is not None:
+        lines.append("d:         ", style="bold bright_magenta")
+        lines.append(f"{res.d}\n", style="cyan")
+    lines.append("m (int):   ", style="bold bright_magenta")
+    lines.append(f"{res.m}\n", style="white")
+    lines.append("Plaintext: ", style="bold bright_magenta")
+    lines.append(f"{_preview(res.plaintext, limit=400)}\n", style="bold green")
+    console.print(Panel(lines, title="[bold purple]juf rsa solve[/bold purple]", box=box.ROUNDED, border_style="purple"))
+
+
+@rsa_app.command("solve")
+def rsa_solve_cmd(
+    n: str = typer.Option(..., "--n", help="Módulo n (decimal o 0x...)"),
+    e: str = typer.Option(..., "--e", help="Exponente público e (decimal o 0x...)"),
+    c: str = typer.Option(..., "--c", help="Ciphertext c (decimal o 0x...)"),
+) -> None:
+    """Prueba automáticamente ataques RSA comunes de CTF."""
+    try:
+        res = rsa_ctf.solve_rsa(rsa_ctf.parse_int(n), rsa_ctf.parse_int(e), rsa_ctf.parse_int(c))
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+
+    if res is None:
+        err_console.print("[red][-][/red] No se pudo romper con los ataques rápidos (small_e, Wiener, trial, Fermat, Pollard p-1).")
+        raise typer.Exit(1)
+    _print_rsa_result(res)
+
+
+@rsa_app.command("decrypt")
+def rsa_decrypt_cmd(
+    c: str = typer.Option(..., "--c", help="Ciphertext c"),
+    e: str = typer.Option(..., "--e", help="Exponente público e"),
+    p: str = typer.Option(..., "--p", help="Factor primo p"),
+    q: str = typer.Option(..., "--q", help="Factor primo q"),
+) -> None:
+    """Descifra RSA dados p, q, e y c."""
+    try:
+        d, m = rsa_ctf.decrypt_with_pq(
+            rsa_ctf.parse_int(c),
+            rsa_ctf.parse_int(e),
+            rsa_ctf.parse_int(p),
+            rsa_ctf.parse_int(q),
+        )
+        res = rsa_ctf.RsaResult(
+            method="direct_pq",
+            m=m,
+            plaintext=rsa_ctf.long_to_bytes(m),
+            p=rsa_ctf.parse_int(p),
+            q=rsa_ctf.parse_int(q),
+            d=d,
+        )
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+    _print_rsa_result(res)
+
+
+@rsa_app.command("factor")
+def rsa_factor_cmd(
+    n: str = typer.Option(..., "--n", help="Módulo n a factorizar (decimal o 0x...)"),
+) -> None:
+    """Intenta factorizar n con trial division, Fermat y Pollard p-1."""
+    found = rsa_ctf.factor_n(rsa_ctf.parse_int(n))
+    if found is None:
+        err_console.print("[red][-][/red] No se encontraron factores con los métodos rápidos.")
+        raise typer.Exit(1)
+    method, p, q = found
+    console.print(f"[green][+][/green] Método: [cyan]{method}[/cyan]")
+    console.print(f"[green][+][/green] p = [yellow]{p}[/yellow]")
+    console.print(f"[green][+][/green] q = [yellow]{q}[/yellow]")
+
+
+@rsa_app.command("common-mod")
+def rsa_common_mod_cmd(
+    n: str = typer.Option(..., "--n", help="Módulo compartido n"),
+    e1: str = typer.Option(..., "--e1", help="Primer exponente e1"),
+    c1: str = typer.Option(..., "--c1", help="Primer ciphertext c1"),
+    e2: str = typer.Option(..., "--e2", help="Segundo exponente e2"),
+    c2: str = typer.Option(..., "--c2", help="Segundo ciphertext c2"),
+) -> None:
+    """Ataque de módulo común RSA (mismo n y m, exponentes coprimos)."""
+    try:
+        m = rsa_ctf.attack_common_modulus(
+            rsa_ctf.parse_int(n),
+            rsa_ctf.parse_int(e1),
+            rsa_ctf.parse_int(c1),
+            rsa_ctf.parse_int(e2),
+            rsa_ctf.parse_int(c2),
+        )
+        res = rsa_ctf.RsaResult(method="common_modulus", m=m, plaintext=rsa_ctf.long_to_bytes(m))
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+    _print_rsa_result(res)
+
+
+# ---------------------------------------------------------------------------
+# Subcomandos: ecdsa
+# ---------------------------------------------------------------------------
+
+@ecdsa_app.command("nonce-reuse")
+def ecdsa_nonce_reuse_cmd(
+    n: str = typer.Option(..., "--n", help="Orden de la curva n (decimal o 0x...)"),
+    r: str = typer.Option(..., "--r", help="Valor r compartido entre ambas firmas"),
+    z1: str = typer.Option(..., "--z1", help="Hash entero del mensaje 1"),
+    s1: str = typer.Option(..., "--s1", help="Valor s de la firma 1"),
+    z2: str = typer.Option(..., "--z2", help="Hash entero del mensaje 2"),
+    s2: str = typer.Option(..., "--s2", help="Valor s de la firma 2"),
+) -> None:
+    """Recupera nonce k y clave privada d cuando se reutiliza k en dos firmas ECDSA."""
+    try:
+        k, d = ecdsa_ctf.recover_nonce_and_privkey(
+            rsa_ctf.parse_int(n),
+            rsa_ctf.parse_int(z1),
+            rsa_ctf.parse_int(r),
+            rsa_ctf.parse_int(s1),
+            rsa_ctf.parse_int(z2),
+            rsa_ctf.parse_int(s2),
+        )
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+
+    lines = Text()
+    lines.append("k (int):   ", style="bold bright_magenta")
+    lines.append(f"{k}\n", style="yellow")
+    lines.append("k (hex):   ", style="bold bright_magenta")
+    lines.append(f"0x{k:x}\n", style="dim")
+    lines.append("d (int):   ", style="bold bright_magenta")
+    lines.append(f"{d}\n", style="bold green")
+    lines.append("d (hex):   ", style="bold bright_magenta")
+    lines.append(f"0x{d:x}\n", style="cyan")
+    console.print(Panel(lines, title="[bold purple]juf ecdsa nonce-reuse[/bold purple]", box=box.ROUNDED, border_style="purple"))
+
+
+@ecdsa_app.command("known-nonce")
+def ecdsa_known_nonce_cmd(
+    n: str = typer.Option(..., "--n", help="Orden de la curva n (decimal o 0x...)"),
+    r: str = typer.Option(..., "--r", help="Valor r de la firma"),
+    s: str = typer.Option(..., "--s", help="Valor s de la firma"),
+    z: str = typer.Option(..., "--z", help="Hash entero del mensaje"),
+    k: str = typer.Option(..., "--k", help="Nonce k conocido"),
+) -> None:
+    """Recupera la clave privada d cuando el nonce k es conocido o filtrado."""
+    try:
+        d = ecdsa_ctf.recover_privkey_from_nonce(
+            rsa_ctf.parse_int(n),
+            rsa_ctf.parse_int(z),
+            rsa_ctf.parse_int(r),
+            rsa_ctf.parse_int(s),
+            rsa_ctf.parse_int(k),
+        )
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+
+    console.print(f"[green][+][/green] d (int): [yellow]{d}[/yellow]")
+    console.print(f"[green][+][/green] d (hex): [cyan]0x{d:x}[/cyan]")
 
 
 if __name__ == "__main__":

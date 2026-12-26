@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from juf.core import classic, compression, encodings, hashes, xor
+from juf.core import classic, compression, crypto_utils, encodings, hashes, xor
 
 # Firma comun: (datos, parametros_opcionales) -> bytes
 TransformFn = Callable[[bytes, dict[str, str]], bytes]
@@ -86,6 +86,18 @@ def _affine_decode(data: bytes, params: dict[str, str]) -> bytes:
     a = int(params.get("a", "5"))
     b = int(params.get("b", "8"))
     return classic.affine_decode(data, a, b)
+
+
+def _rc4_transform(data: bytes, params: dict[str, str]) -> bytes:
+    if "hex_key" in params:
+        key = bytes.fromhex(params["hex_key"].strip())
+    elif "k" in params:
+        key = params["k"].encode("utf-8")
+    elif "key" in params:
+        key = params["key"].encode("utf-8")
+    else:
+        raise ValueError("rc4 requiere parametro k=<clave> o hex_key=<hex>")
+    return crypto_utils.rc4(data, key)
 
 
 def _hmac_transform(data: bytes, params: dict[str, str]) -> bytes:
@@ -243,6 +255,15 @@ OPERATIONS: list[Operation] = [
         name="xor", category="crypto", description="XOR con clave repetida",
         encode=_xor_transform, decode=_xor_transform, params_hint="k=clave o hex_key=deadbeef",
     ),
+    Operation(
+        name="rc4", category="crypto", description="Cifrado/descifrado RC4 (simetrico)",
+        encode=_rc4_transform, decode=_rc4_transform, params_hint="k=clave o hex_key=deadbeef",
+    ),
+    Operation(
+        name="long", category="crypto", description="bytes <-> entero decimal/hex (RSA)",
+        encode=_simple(crypto_utils.bytes_to_long_str), decode=_simple(crypto_utils.long_str_to_bytes),
+        aliases=("int", "bytes2int", "long2bytes"),
+    ),
 
     # Hashes (solo forward / encode)
     Operation(
@@ -326,3 +347,4 @@ def run_decode(name: str, data: bytes, params: dict[str, str] | None = None) -> 
     if op.decode is None:
         raise ValueError(f"La operacion '{op.name}' no soporta decode.")
     return op.decode(data, params or {})
+
