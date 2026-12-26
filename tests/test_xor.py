@@ -22,3 +22,16 @@ def test_xor_known_plaintext_png_header():
     enc = xor.xor_repeat(png_header + b"contenido_fake", b"CARBONIT")
     recovered = xor.xor_magic_key(enc, "png")
     assert recovered == b"CARBONIT"
+
+
+def test_xor_break_repeating_key():
+    msg = (
+        b"the secret message for repeating key xor attack in ctf challenges "
+        b"should be long enough so that hamming distance and frequency analysis "
+        b"recover the exact key without any help from a human analyst"
+    )
+    key = b"ICE"
+    enc = xor.xor_repeat(msg, key)
+    best = xor.break_repeating_xor(enc, min_key_len=2, max_key_len=8, top=3)[0]
+    assert best.key == key
+    assert best.data == msg
