@@ -67,6 +67,21 @@ juf classic caesar "uryyb jbeyq"                 # sin -s hace brute 1..25
 juf classic vigenere -f cipher.txt               # sin -k intenta crack automatico
 juf classic railfence "HWeollelord"              # sin -r hace brute
 
+# RSA (small e, Wiener, trial division, Fermat, Pollard p-1, common-mod)
+juf rsa solve --n <N> --e <E> --c <C>
+juf rsa factor --n <N>
+juf rsa decrypt --c <C> --e <E> --p <P> --q <Q>
+juf rsa common-mod --n <N> --e1 <E1> --c1 <C1> --e2 <E2> --c2 <C2>
+
+# ECDSA (nonce reutilizado y nonce conocido, acepta decimal o 0x...)
+juf ecdsa nonce-reuse --n <N> --r <R> --z1 <Z1> --s1 <S1> --z2 <Z2> --s2 <S2>
+juf ecdsa known-nonce --n <N> --r <R> --s <S> --z <Z> --k <K>
+
+# RC4 y bytes <-> entero (en pipe o enc/dec)
+juf pipe "rc4:enc:k=secret | hex:enc" "TH{flag}"
+juf enc long "Hola"
+juf dec long "0x486f6c61"
+
 # Identificacion y analisis
 juf id "5d41402abc4b2a76b9719d911017c592"
 juf analyze entropy -f mystery.bin
