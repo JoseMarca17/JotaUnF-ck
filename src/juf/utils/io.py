@@ -11,7 +11,7 @@ def read_input(data : str | None = None, filepath:str | Path | None = None,)->by
     
     if filepath is not None:
         path = Path(filepath)
-        if not path.is_file:
+        if not path.is_file():
             raise FileNotFoundError(f"No se encontro el archivo: {path}")
         return path.read_bytes()
     
@@ -31,4 +31,4 @@ def write_output(content: bytes, output_path : str | Path | None = None,) -> Non
     sys.stdout.buffer.write(content)
     if sys.stdout.isatty() and not content.endswith(b"\n"):
         sys.stdout.buffer.write(b"\n")
-    sys.stdout.buffer.flash
+    sys.stdout.buffer.flush()
