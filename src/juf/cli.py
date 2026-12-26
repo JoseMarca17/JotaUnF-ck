@@ -1,57 +1,75 @@
+"""Interfaz CLI y REPL interactivo de JotaUnf*ck (juf)."""
+
 from pathlib import Path
+import shlex
 from typing import Optional
 
 import typer
+from rich import box
 from rich.console import Console
 from rich.panel import Panel
-from rich.prompt import Prompt
 from rich.table import Table
+from rich.text import Text
 
 from juf import __version__
-from juf.core import compression, encodings, magic, xor
+from juf.core import analyze, classic, hashes, magic, recipes, registry, xor
 from juf.utils.banner import banner
 from juf.utils.io import read_input, write_output
 
-app = typer.Typer(help="JotaUnf*ck (juf) - CTF crypto & deobfuscation engine")
-xor_app = typer.Typer(help="Operaciones y ataques de XOR")
+app = typer.Typer(
+    help="JotaUnf*ck (juf) - CLI crypto, encoding & CTF engine tipo CyberChef",
+    no_args_is_help=False,
+)
+xor_app = typer.Typer(help="Operaciones y ataques de XOR (1-byte, multi-byte, known-plaintext)")
+classic_app = typer.Typer(help="Cifrados clasicos y crackeo automatico")
+analyze_app = typer.Typer(help="Analisis binario y de texto (entropy, freq, strings, hexdump)")
+recipe_app = typer.Typer(help="Recetas guardadas estilo CyberChef")
+
 app.add_typer(xor_app, name="xor")
+app.add_typer(classic_app, name="classic")
+app.add_typer(analyze_app, name="analyze")
+app.add_typer(recipe_app, name="recipe")
 
 console = Console()
+err_console = Console(stderr=True)
 
-DECODERS = {
-    "b64": encodings.decode_b64,
-    "b32": encodings.decode_b32,
-    "b85": encodings.decode_b85,
-    "a85": encodings.decode_ascii85,
-    "hex": encodings.decode_hex,
-    "url": encodings.decode_url,
-    "bin": encodings.decode_binary,
-    "gzip": compression.decode_gzip,
-    "zlib": compression.decode_zlib,
-}
 
+# ---------------------------------------------------------------------------
+# Helpers de formato y presentacion
+# ---------------------------------------------------------------------------
 
 def show_banner() -> None:
     banner(version=__version__, animate=True)
 
 
 def _preview(data: bytes, limit: int = 120) -> str:
-    text = data.decode("utf-8", errors="replace").replace("\n", "\\n")
+    text = data.decode("utf-8", errors="replace").replace("\n", "\\n").replace("\r", "\\r")
     return text if len(text) <= limit else text[:limit] + "..."
 
 
 def _decode_input_fmt(raw: bytes, fmt: str) -> bytes:
     fmt = fmt.lower()
-    if fmt == "b64":
-        return encodings.decode_b64(raw)
-    if fmt == "hex":
-        return encodings.decode_hex(raw)
-    return raw
+    if fmt == "raw":
+        return raw
+    return registry.run_decode(fmt, raw)
 
 
-def _print_magic_table(results: list[magic.MagicResult]) -> None:
+def _parse_kv_params(items: list[str] | None) -> dict[str, str]:
+    params: dict[str, str] = {}
+    if not items:
+        return params
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"Parametro invalido '{item}'. Usa formato clave=valor.")
+        key, value = item.split("=", 1)
+        params[key.strip()] = value.strip()
+    return params
+
+
+def _print_magic_table(results: list[magic.MagicResult], target: Console = console) -> None:
     table = Table(
-        title="juf magic • Top candidatos",
+        title="juf magic • top candidatos",
+        box=box.ROUNDED,
         border_style="purple",
         header_style="bold bright_magenta",
         show_lines=True,
@@ -61,15 +79,21 @@ def _print_magic_table(results: list[magic.MagicResult]) -> None:
     table.add_column("Salida", style="white")
 
     for r in results:
-        path_str = " -> ".join(r.path) if r.path else "(raw)"
-        table.add_row(f"{r.score:.1f}", path_str, _preview(r.data))
+        path_str = " → ".join(r.path) if r.path else "(raw)"
+        file_magic = analyze.detect_file_magic(r.data)
+        output_text = _preview(r.data)
+        if file_magic:
+            desc, ext = file_magic
+            output_text = f"[green][{desc} ({ext})][/green] {output_text}"
+        table.add_row(f"{r.score:.1f}", path_str, output_text)
 
-    console.print(table)
+    target.print(table)
 
 
-def _print_xor_table(candidates: list[xor.XorCandidate]) -> None:
+def _print_xor_table(candidates: list[xor.XorCandidate], target: Console = console) -> None:
     table = Table(
-        title="juf xor brute • Top candidatos",
+        title="juf xor brute • top candidatos",
+        box=box.ROUNDED,
         border_style="purple",
         header_style="bold bright_magenta",
         show_lines=True,
@@ -82,95 +106,300 @@ def _print_xor_table(candidates: list[xor.XorCandidate]) -> None:
         char = chr(c.key) if 32 <= c.key < 127 else "."
         table.add_row(f"0x{c.key:02x} ('{char}')", f"{c.score:.1f}", _preview(c.data))
 
-    console.print(table)
+    target.print(table)
 
 
-def _interactive_menu() -> None:
+def _print_classic_table(title: str, candidates: list[classic.ClassicCandidate], target: Console = console) -> None:
+    table = Table(
+        title=title,
+        box=box.ROUNDED,
+        border_style="purple",
+        header_style="bold bright_magenta",
+        show_lines=True,
+    )
+    table.add_column("Modo", style="yellow", no_wrap=True)
+    table.add_column("Score", justify="right", style="cyan", no_wrap=True)
+    table.add_column("Salida", style="white")
+
+    for c in candidates:
+        table.add_row(c.label, f"{c.score:.1f}", _preview(c.data))
+
+    target.print(table)
+
+
+def _print_identify_panel(data: bytes, target: Console = console) -> None:
+    info = analyze.identify(data)
+    lines = Text()
+    lines.append("Tamaño:    ", style="bold bright_magenta")
+    lines.append(f"{info['length']} bytes\n", style="white")
+    lines.append("Entropía:  ", style="bold bright_magenta")
+    lines.append(f"{info['entropy']} bits/byte\n", style="cyan")
+
+    file_magic = info["file_magic"]
+    if file_magic:
+        desc, ext = file_magic
+        lines.append("Archivo:   ", style="bold bright_magenta")
+        lines.append(f"{desc} ({ext})\n", style="green")
+
+    hash_matches = info["hashes"]
+    if hash_matches:
+        lines.append("Hash?:     ", style="bold bright_magenta")
+        lines.append(", ".join(hash_matches) + "\n", style="yellow")
+
+    enc_hints = info["encodings"]
+    if enc_hints:
+        lines.append("Formatos:  ", style="bold bright_magenta")
+        lines.append(", ".join(enc_hints) + "\n", style="bright_cyan")
+
+    if not file_magic and not hash_matches and not enc_hints:
+        lines.append("Formatos:  ", style="bold bright_magenta")
+        lines.append("texto plano o binario desconocido\n", style="dim")
+
+    target.print(Panel(lines, title="[bold purple]juf id[/bold purple]", box=box.ROUNDED, border_style="purple"))
+
+
+def _print_trace_table(trace: list[tuple[str, bytes]], target: Console = console) -> None:
+    table = Table(
+        title="juf pipe • traza paso a paso",
+        box=box.ROUNDED,
+        border_style="purple",
+        header_style="bold bright_magenta",
+        show_lines=True,
+    )
+    table.add_column("#", justify="right", style="cyan", no_wrap=True)
+    table.add_column("Operación", style="yellow", no_wrap=True)
+    table.add_column("Bytes", justify="right", style="green", no_wrap=True)
+    table.add_column("Salida", style="white")
+
+    for idx, (step_label, out_bytes) in enumerate(trace, start=1):
+        table.add_row(str(idx), step_label, str(len(out_bytes)), _preview(out_bytes))
+
+    target.print(table)
+
+
+# ---------------------------------------------------------------------------
+# REPL interactivo estilo Antigravity / Claude Code
+# ---------------------------------------------------------------------------
+
+def _print_repl_welcome() -> None:
+    tips = Text()
+    tips.append("  Pega cualquier cadena para ejecutar ", style="dim")
+    tips.append("magic", style="bold cyan")
+    tips.append(" directo, o usa slash commands:\n", style="dim")
+    tips.append("  /magic <txt>   ", style="bold bright_magenta")
+    tips.append("auto-detectar y pelar capas\n", style="white")
+    tips.append("  /dec <fmt> <t> ", style="bold bright_magenta")
+    tips.append("decodificar (b64, hex, dec, url, morse, gzip...)\n", style="white")
+    tips.append("  /enc <fmt> <t> ", style="bold bright_magenta")
+    tips.append("codificar o hashear (md5, sha256, b64, dec, hex...)\n", style="white")
+    tips.append("  /pipe \"a | b\"  ", style="bold bright_magenta")
+    tips.append("cadena estilo CyberChef (ej. \"b64:dec | xor:k=42\")\n", style="white")
+    tips.append("  /id <txt>      ", style="bold bright_magenta")
+    tips.append("identificar hash, encoding o magic bytes\n", style="white")
+    tips.append("  /list          ", style="bold bright_magenta")
+    tips.append("ver todas las operaciones disponibles\n", style="white")
+    tips.append("  /clear  /exit  ", style="bold bright_magenta")
+    tips.append("limpiar pantalla o salir", style="white")
+
+    console.print(
+        Panel(
+            tips,
+            title=f"[bold bright_magenta]juf v{__version__}[/bold bright_magenta] [dim]• interactive console[/dim]",
+            border_style="purple",
+            box=box.ROUNDED,
+            padding=(0, 1),
+        )
+    )
+
+
+def _repl_execute_slash(line: str) -> bool:
+    """Ejecuta un slash command dentro del REPL. Devuelve False para salir."""
+    parts = shlex.split(line)
+    if not parts:
+        return True
+
+    cmd = parts[0].lower()
+    args = parts[1:]
+
+    if cmd in ("/exit", "/quit", "/q"):
+        console.print("[dim]Nos vemos.[/dim]")
+        return False
+
+    if cmd == "/clear":
+        console.clear()
+        show_banner()
+        _print_repl_welcome()
+        return True
+
+    if cmd in ("/help", "/?"):
+        _print_repl_welcome()
+        return True
+
+    if cmd == "/list":
+        category = args[0] if args else None
+        _print_operations_table(category)
+        return True
+
+    if cmd == "/magic":
+        if not args:
+            console.print("[yellow]Uso:[/yellow] /magic <texto> [--crib PREFIJO]")
+            return True
+        crib: bytes | None = None
+        if "--crib" in args:
+            idx = args.index("--crib")
+            crib = args[idx + 1].encode("utf-8")
+            args = args[:idx] + args[idx + 2:]
+        raw = " ".join(args).encode("utf-8")
+        results = magic.solve(raw, crib=crib)
+        _print_magic_table(results)
+        return True
+
+    if cmd == "/id":
+        if not args:
+            console.print("[yellow]Uso:[/yellow] /id <texto>")
+            return True
+        _print_identify_panel(" ".join(args).encode("utf-8"))
+        return True
+
+    if cmd == "/dec":
+        if len(args) < 2:
+            console.print("[yellow]Uso:[/yellow] /dec <fmt> <texto>")
+            return True
+        fmt = args[0]
+        raw = " ".join(args[1:]).encode("utf-8")
+        out = registry.run_decode(fmt, raw)
+        console.print(Panel(_preview(out, limit=800), title=f"[green]dec:{fmt}[/green]", border_style="purple", box=box.ROUNDED))
+        return True
+
+    if cmd == "/enc":
+        if len(args) < 2:
+            console.print("[yellow]Uso:[/yellow] /enc <fmt> <texto>")
+            return True
+        fmt = args[0]
+        raw = " ".join(args[1:]).encode("utf-8")
+        out = registry.run_encode(fmt, raw)
+        console.print(Panel(_preview(out, limit=800), title=f"[green]enc:{fmt}[/green]", border_style="purple", box=box.ROUNDED))
+        return True
+
+    if cmd == "/hash":
+        if len(args) < 2:
+            console.print("[yellow]Uso:[/yellow] /hash <md5|sha1|sha256|sha512|blake2b|crc32> <texto>")
+            return True
+        algo = args[0]
+        raw = " ".join(args[1:]).encode("utf-8")
+        out = hashes.digest(raw, algo)
+        console.print(Panel(out.decode("ascii"), title=f"[green]hash:{algo}[/green]", border_style="purple", box=box.ROUNDED))
+        return True
+
+    if cmd == "/pipe":
+        if len(args) < 2:
+            console.print('[yellow]Uso:[/yellow] /pipe "b64:dec | xor:k=42" <texto>')
+            return True
+        spec = args[0]
+        raw = " ".join(args[1:]).encode("utf-8")
+        final_out, trace = recipes.execute_recipe(raw, spec)
+        _print_trace_table(trace)
+        console.print(Panel(_preview(final_out, limit=800), title="[green]resultado final[/green]", border_style="purple", box=box.ROUNDED))
+        return True
+
+    console.print(f"[red][-][/red] Comando desconocido: {cmd}. Escribe [cyan]/help[/cyan].")
+    return True
+
+
+def _interactive_repl() -> None:
     show_banner()
+    _print_repl_welcome()
 
     while True:
-        console.print("\n[bold bright_magenta]Menú rápido:[/bold bright_magenta]")
-        console.print("  [bold cyan]1[/bold cyan]. Magic (auto-detectar y pelar capas)")
-        console.print("  [bold cyan]2[/bold cyan]. Decode manual (b64, b32, b85, a85, hex, url, bin, gzip, zlib)")
-        console.print("  [bold cyan]3[/bold cyan]. XOR con clave repetida")
-        console.print("  [bold cyan]4[/bold cyan]. XOR brute-force (1 byte)")
-        console.print("  [bold cyan]5[/bold cyan]. XOR known-plaintext (magic bytes / crib)")
-        console.print("  [bold cyan]0[/bold cyan]. Salir")
-
-        choice = Prompt.ask(
-            "\n[bold purple]juf>[/bold purple]",
-            choices=["0", "1", "2", "3", "4", "5"],
-            default="1",
-        )
-        if choice == "0":
-            console.print("[dim]Nos vemos.[/dim]")
+        try:
+            console.print("[purple]╭─[/purple] [bold bright_magenta]juf[/bold bright_magenta] [dim]• magic / slash cmd[/dim]")
+            line = input("╰─❯ ").strip()
+        except (EOFError, KeyboardInterrupt):
+            console.print("\n[dim]Nos vemos.[/dim]")
             break
 
+        if not line:
+            continue
+
         try:
-            if choice == "1":
-                text = Prompt.ask("Pega el texto (o deja vacío para archivo)")
-                raw = read_input(
-                    data=text or None,
-                    filepath=Prompt.ask("Ruta del archivo") if not text else None,
-                )
-                crib = Prompt.ask("Crib/prefijo opcional (ej. TH{)", default="")
-                results = magic.solve(raw, crib=crib.encode("utf-8") if crib else None)
+            if line.startswith("/"):
+                if not _repl_execute_slash(line):
+                    break
+            else:
+                # Si se pega texto sin comando, correr identify + magic automaticamente
+                raw = line.encode("utf-8")
+                _print_identify_panel(raw)
+                results = magic.solve(raw, max_depth=5, top=5)
                 _print_magic_table(results)
-
-            elif choice == "2":
-                fmt = Prompt.ask("Formato", choices=list(DECODERS.keys()), default="b64")
-                text = Prompt.ask("Pega el texto a decodificar")
-                decoded = DECODERS[fmt](text.encode("utf-8"))
-                console.print(
-                    Panel(_preview(decoded, limit=500), title=f"[green]{fmt}[/green]", border_style="purple")
-                )
-
-            elif choice == "3":
-                fmt = Prompt.ask("Formato de entrada", choices=["raw", "b64", "hex"], default="raw")
-                text = Prompt.ask("Pega el texto")
-                key = Prompt.ask("Clave XOR (ASCII)")
-                raw = _decode_input_fmt(text.encode("utf-8"), fmt)
-                result = xor.xor_repeat(raw, key.encode("utf-8"))
-                console.print(
-                    Panel(_preview(result, limit=500), title="[green]XOR[/green]", border_style="purple")
-                )
-
-            elif choice == "4":
-                fmt = Prompt.ask("Formato de entrada", choices=["raw", "b64", "hex"], default="raw")
-                text = Prompt.ask("Pega el texto")
-                crib = Prompt.ask("Crib opcional", default="")
-                raw = _decode_input_fmt(text.encode("utf-8"), fmt)
-                candidates = xor.xor_brute_1byte(raw, top=5, crib=crib.encode("utf-8") if crib else None)
-                _print_xor_table(candidates)
-
-            elif choice == "5":
-                fmt = Prompt.ask("Formato de entrada", choices=["raw", "b64", "hex"], default="raw")
-                text = Prompt.ask("Pega el texto o deja vacío para archivo")
-                raw = _decode_input_fmt(
-                    read_input(
-                        data=text or None,
-                        filepath=Prompt.ask("Ruta del archivo") if not text else None,
-                    ),
-                    fmt,
-                )
-                mode = Prompt.ask("¿Usar magic byte o crib?", choices=["type", "crib"], default="type")
-                if mode == "type":
-                    mtype = Prompt.ask("Tipo", choices=sorted(xor.KNOWN_MAGIC.keys()), default="png")
-                    recovered = xor.xor_magic_key(raw, mtype)
-                else:
-                    crib = Prompt.ask("Plaintext conocido")
-                    recovered = xor.xor_known_plaintext(raw, crib.encode("utf-8"))
-                console.print(f"[green][+][/green] Key (hex):   [yellow]{recovered.hex()}[/yellow]")
-                console.print(f"[green][+][/green] Key (ascii): [cyan]{recovered.decode('utf-8', errors='replace')}[/cyan]")
-
         except Exception as exc:
             console.print(f"[red][-] Error:[/red] {exc}")
 
 
+# ---------------------------------------------------------------------------
+# Helpers de listado
+# ---------------------------------------------------------------------------
+
+def _print_operations_table(category: str | None = None) -> None:
+    ops = registry.list_operations(category)
+    table = Table(
+        title="juf list • operaciones disponibles",
+        box=box.ROUNDED,
+        border_style="purple",
+        header_style="bold bright_magenta",
+    )
+    table.add_column("Nombre", style="cyan", no_wrap=True)
+    table.add_column("Categoría", style="yellow", no_wrap=True)
+    table.add_column("Modos", style="green", no_wrap=True)
+    table.add_column("Aliases", style="dim")
+    table.add_column("Params", style="bright_magenta")
+    table.add_column("Descripción", style="white")
+
+    for op in ops:
+        modes = []
+        if op.encode is not None:
+            modes.append("enc")
+        if op.decode is not None:
+            modes.append("dec")
+        table.add_row(
+            op.name,
+            op.category,
+            "/".join(modes),
+            ", ".join(op.aliases) if op.aliases else "-",
+            op.params_hint or "-",
+            op.description,
+        )
+
+    console.print(table)
+
+
+# ---------------------------------------------------------------------------
+# Comandos principales
+# ---------------------------------------------------------------------------
+
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is None:
-        _interactive_menu()
+        _interactive_repl()
+
+
+@app.command("list")
+def list_cmd(
+    category: Optional[str] = typer.Argument(
+        None, help="Filtrar por categoría: encoding, compression, classic, crypto, hash"
+    ),
+) -> None:
+    """Lista todas las operaciones soportadas para enc, dec, pipe y magic."""
+    _print_operations_table(category)
+
+
+@app.command("id")
+def id_cmd(
+    data: Optional[str] = typer.Argument(None, help="Texto o datos a identificar"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+) -> None:
+    """Identifica tipo de archivo (magic bytes), hashes, encodings y entropía."""
+    raw = read_input(data=data, filepath=file)
+    _print_identify_panel(raw)
 
 
 @app.command("magic")
@@ -183,17 +412,18 @@ def magic_cmd(
     no_xor: bool = typer.Option(False, "--no-xor", help="Desactivar fuerza bruta XOR 1-byte"),
     out: Optional[Path] = typer.Option(None, "-o", "--out", help="Guardar el mejor resultado en archivo"),
 ) -> None:
+    """Auto-detecta y pela capas de encoding, compresión, clásicos y XOR."""
     raw = read_input(data=data, filepath=file)
     crib_bytes = crib.encode("utf-8") if crib else None
     results = magic.solve(raw, max_depth=max_depth, top=top, try_xor=not no_xor, crib=crib_bytes)
 
     if not results:
-        console.print("[red][-][/red] No se obtuvieron resultados.")
+        err_console.print("[red][-][/red] No se obtuvieron resultados.")
         raise typer.Exit(1)
 
     if out is not None:
         write_output(results[0].data, out)
-        console.print(f"[green][+][/green] Mejor resultado guardado en {out} ({len(results[0].data)} bytes)")
+        err_console.print(f"[green][+][/green] Mejor resultado guardado en {out} ({len(results[0].data)} bytes)")
         return
 
     _print_magic_table(results)
@@ -201,20 +431,150 @@ def magic_cmd(
 
 @app.command("dec")
 def dec_cmd(
-    fmt: str = typer.Argument(..., help="Formato: b64, b32, b85, a85, hex, url, bin, gzip, zlib"),
+    fmt: str = typer.Argument(..., help="Formato (ver 'juf list')"),
     data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
     file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    param: Optional[list[str]] = typer.Option(None, "-p", "--param", help="Parámetros clave=valor (ej. -p k=secret)"),
     out: Optional[Path] = typer.Option(None, "-o", "--out", help="Guardar bytes de salida"),
 ) -> None:
-    key = fmt.lower()
-    if key not in DECODERS:
-        console.print(f"[red][-][/red] Formato no soportado: {fmt}. Usa: {', '.join(DECODERS)}")
+    """Decodifica/desencripta una entrada con el formato indicado."""
+    try:
+        raw = read_input(data=data, filepath=file)
+        decoded = registry.run_decode(fmt, raw, _parse_kv_params(param))
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
         raise typer.Exit(1)
-
-    raw = read_input(data=data, filepath=file)
-    decoded = DECODERS[key](raw)
     write_output(decoded, out)
 
+
+@app.command("enc")
+def enc_cmd(
+    fmt: str = typer.Argument(..., help="Formato o hash (ver 'juf list')"),
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    param: Optional[list[str]] = typer.Option(None, "-p", "--param", help="Parámetros clave=valor (ej. -p k=secret)"),
+    out: Optional[Path] = typer.Option(None, "-o", "--out", help="Guardar bytes de salida"),
+) -> None:
+    """Codifica, cifra o hashea una entrada con el formato indicado."""
+    try:
+        raw = read_input(data=data, filepath=file)
+        encoded = registry.run_encode(fmt, raw, _parse_kv_params(param))
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+    write_output(encoded, out)
+
+
+@app.command("hash")
+def hash_cmd(
+    algo: str = typer.Argument(..., help="Algoritmo: md5, sha1, sha224, sha256, sha384, sha512, blake2b, crc32, hmac"),
+    data: Optional[str] = typer.Argument(None, help="Texto o flag a hashear"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    key: Optional[str] = typer.Option(None, "-k", "--key", help="Clave secreta (requerida para hmac)"),
+    hmac_algo: str = typer.Option("sha256", "--algo", help="Algoritmo base para hmac"),
+    out: Optional[Path] = typer.Option(None, "-o", "--out", help="Guardar hash en archivo"),
+) -> None:
+    """Atajo rápido para hashear flags o archivos (ej. juf hash md5 'TH{flag}')."""
+    try:
+        raw = read_input(data=data, filepath=file)
+        if algo.lower() == "hmac":
+            if not key:
+                raise ValueError("hmac requiere --key <clave>.")
+            result = hashes.hmac_digest(raw, key.encode("utf-8"), algorithm=hmac_algo)
+        else:
+            result = hashes.digest(raw, algo)
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+    write_output(result, out)
+
+
+@app.command("pipe")
+def pipe_cmd(
+    recipe: str = typer.Argument(..., help="Receta separada por '|' (ej. 'b64:dec | xor:k=42 | md5:enc')"),
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    trace: bool = typer.Option(False, "--trace", help="Mostrar la salida intermedia de cada paso"),
+    out: Optional[Path] = typer.Option(None, "-o", "--out", help="Guardar resultado final"),
+) -> None:
+    """Ejecuta una cadena de operaciones estilo CyberChef."""
+    try:
+        raw = read_input(data=data, filepath=file)
+        result, steps = recipes.execute_recipe(raw, recipe)
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+
+    if trace:
+        _print_trace_table(steps, target=err_console)
+    write_output(result, out)
+
+
+# ---------------------------------------------------------------------------
+# Subcomandos: recipe
+# ---------------------------------------------------------------------------
+
+@recipe_app.command("list")
+def recipe_list_cmd() -> None:
+    """Lista las recetas guardadas."""
+    saved = recipes.load_saved_recipes()
+    if not saved:
+        console.print("[dim]No hay recetas guardadas aún. Usa 'juf recipe save <nombre> \"<receta>\"'.[/dim]")
+        return
+
+    table = Table(title="Recetas guardadas", box=box.ROUNDED, border_style="purple", header_style="bold bright_magenta")
+    table.add_column("Nombre", style="cyan", no_wrap=True)
+    table.add_column("Pipeline", style="yellow")
+    for name, spec in saved.items():
+        table.add_row(name, spec)
+    console.print(table)
+
+
+@recipe_app.command("save")
+def recipe_save_cmd(
+    name: str = typer.Argument(..., help="Nombre corto de la receta"),
+    spec: str = typer.Argument(..., help="Definición (ej. 'b64:dec | gzip:dec')"),
+) -> None:
+    """Guarda una receta favorita para reutilizarla."""
+    try:
+        recipes.save_recipe(name, spec)
+    except Exception as exc:
+        err_console.print(f"[red][-][/red] {exc}")
+        raise typer.Exit(1)
+    console.print(f"[green][+][/green] Receta '{name}' guardada.")
+
+
+@recipe_app.command("run")
+def recipe_run_cmd(
+    name: str = typer.Argument(..., help="Nombre de la receta guardada"),
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    trace: bool = typer.Option(False, "--trace", help="Mostrar pasos intermedios"),
+    out: Optional[Path] = typer.Option(None, "-o", "--out", help="Guardar resultado"),
+) -> None:
+    """Ejecuta una receta guardada por nombre."""
+    saved = recipes.load_saved_recipes()
+    if name not in saved:
+        err_console.print(f"[red][-][/red] Receta no encontrada: {name}")
+        raise typer.Exit(1)
+    pipe_cmd(recipe=saved[name], data=data, file=file, trace=trace, out=out)
+
+
+@recipe_app.command("rm")
+def recipe_rm_cmd(
+    name: str = typer.Argument(..., help="Nombre de la receta a eliminar"),
+) -> None:
+    """Elimina una receta guardada."""
+    if recipes.delete_recipe(name):
+        console.print(f"[green][+][/green] Receta '{name}' eliminada.")
+    else:
+        err_console.print(f"[red][-][/red] Receta no encontrada: {name}")
+        raise typer.Exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Subcomandos: xor
+# ---------------------------------------------------------------------------
 
 @xor_app.command("repeat")
 def xor_repeat_cmd(
@@ -245,6 +605,39 @@ def xor_brute_cmd(
     _print_xor_table(candidates)
 
 
+@xor_app.command("break")
+def xor_break_cmd(
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    fmt: str = typer.Option("raw", "--fmt", help="Formato de entrada: raw, b64, hex"),
+    min_key: int = typer.Option(2, "--min-key", help="Longitud mínima de clave"),
+    max_key: int = typer.Option(24, "--max-key", help="Longitud máxima de clave"),
+    top: int = typer.Option(3, "-n", "--top", help="Top candidatos"),
+    crib: Optional[str] = typer.Option(None, "--crib", help="Texto/prefijo esperado"),
+) -> None:
+    """Rompe XOR con clave repetida multi-byte (Hamming distance + frecuencia por columna)."""
+    raw = _decode_input_fmt(read_input(data=data, filepath=file), fmt)
+    crib_bytes = crib.encode("utf-8") if crib else None
+    results = xor.break_repeating_xor(raw, min_key_len=min_key, max_key_len=max_key, top=top, crib=crib_bytes)
+
+    table = Table(
+        title="juf xor break • multi-byte",
+        box=box.ROUNDED,
+        border_style="purple",
+        header_style="bold bright_magenta",
+        show_lines=True,
+    )
+    table.add_column("Key (ascii)", style="yellow", no_wrap=True)
+    table.add_column("Key (hex)", style="dim", no_wrap=True)
+    table.add_column("Score", justify="right", style="cyan", no_wrap=True)
+    table.add_column("Salida", style="white")
+
+    for r in results:
+        table.add_row(r.key.decode("utf-8", errors="replace"), r.key.hex(), f"{r.score:.1f}", _preview(r.data))
+
+    console.print(table)
+
+
 @xor_app.command("known")
 def xor_known_cmd(
     data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
@@ -259,11 +652,123 @@ def xor_known_cmd(
     elif crib:
         recovered = xor.xor_known_plaintext(raw, crib.encode("utf-8"))
     else:
-        console.print("[red][-][/red] Debes pasar --type <formato> o --crib <texto>.")
+        err_console.print("[red][-][/red] Debes pasar --type <formato> o --crib <texto>.")
         raise typer.Exit(1)
 
     console.print(f"[green][+][/green] Key bytes (hex): [yellow]{recovered.hex()}[/yellow]")
     console.print(f"[green][+][/green] Key (ascii):     [cyan]{recovered.decode('utf-8', errors='replace')}[/cyan]")
+
+
+# ---------------------------------------------------------------------------
+# Subcomandos: classic
+# ---------------------------------------------------------------------------
+
+@classic_app.command("caesar")
+def classic_caesar_cmd(
+    data: Optional[str] = typer.Argument(None, help="Texto de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    shift: Optional[int] = typer.Option(None, "-s", "--shift", help="Desplazamiento (si se omite, hace brute)"),
+    encode: bool = typer.Option(False, "--enc", help="Codificar en vez de decodificar"),
+    crib: Optional[str] = typer.Option(None, "--crib", help="Prefijo esperado para brute"),
+    top: int = typer.Option(5, "-n", "--top", help="Top candidatos en brute"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    if shift is None:
+        candidates = classic.caesar_brute(raw, top=top, crib=crib.encode("utf-8") if crib else None)
+        _print_classic_table("juf classic caesar • brute", candidates)
+        return
+    out = classic.caesar_encode(raw, shift) if encode else classic.caesar_decode(raw, shift)
+    write_output(out)
+
+
+@classic_app.command("vigenere")
+def classic_vigenere_cmd(
+    data: Optional[str] = typer.Argument(None, help="Texto de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    key: Optional[str] = typer.Option(None, "-k", "--key", help="Clave (si se omite, intenta crack automático)"),
+    encode: bool = typer.Option(False, "--enc", help="Codificar en vez de decodificar"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    if key is None:
+        found_key, plaintext = classic.vigenere_crack(raw)
+        err_console.print(f"[green][+][/green] Clave estimada: [yellow]{found_key}[/yellow]")
+        write_output(plaintext)
+        return
+    out = classic.vigenere_encode(raw, key) if encode else classic.vigenere_decode(raw, key)
+    write_output(out)
+
+
+@classic_app.command("railfence")
+def classic_railfence_cmd(
+    data: Optional[str] = typer.Argument(None, help="Texto de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    rails: Optional[int] = typer.Option(None, "-r", "--rails", help="Número de rieles (si se omite, hace brute)"),
+    encode: bool = typer.Option(False, "--enc", help="Codificar en vez de decodificar"),
+    crib: Optional[str] = typer.Option(None, "--crib", help="Prefijo esperado para brute"),
+    top: int = typer.Option(5, "-n", "--top", help="Top candidatos en brute"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    if rails is None:
+        candidates = classic.railfence_brute(raw, top=top, crib=crib.encode("utf-8") if crib else None)
+        _print_classic_table("juf classic railfence • brute", candidates)
+        return
+    out = classic.railfence_encode(raw, rails) if encode else classic.railfence_decode(raw, rails)
+    write_output(out)
+
+
+# ---------------------------------------------------------------------------
+# Subcomandos: analyze
+# ---------------------------------------------------------------------------
+
+@analyze_app.command("entropy")
+def analyze_entropy_cmd(
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    ent = analyze.shannon_entropy(raw)
+    hint = "muy aleatoria / cifrada / comprimida" if ent > 7.2 else "texto plano o estructurado" if ent < 5.2 else "mixta / posiblemente codificada"
+    console.print(f"[bold bright_magenta]Entropía:[/bold bright_magenta] [cyan]{ent}[/cyan] bits/byte [dim]({hint})[/dim]")
+
+
+@analyze_app.command("freq")
+def analyze_freq_cmd(
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    top: int = typer.Option(12, "-n", "--top", help="Cantidad de bytes a mostrar"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    rows = analyze.byte_frequency(raw, top=top)
+    table = Table(title="juf analyze freq", box=box.ROUNDED, border_style="purple", header_style="bold bright_magenta")
+    table.add_column("Byte", style="cyan", no_wrap=True)
+    table.add_column("Char", style="yellow", no_wrap=True)
+    table.add_column("Count", justify="right", style="white")
+    table.add_column("%", justify="right", style="green")
+    for byte_val, count, pct in rows:
+        ch = chr(byte_val) if 32 <= byte_val < 127 else "."
+        table.add_row(f"0x{byte_val:02x}", ch, str(count), f"{pct:.2f}%")
+    console.print(table)
+
+
+@analyze_app.command("strings")
+def analyze_strings_cmd(
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    min_len: int = typer.Option(4, "-m", "--min-len", help="Longitud mínima de cadena"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    for item in analyze.extract_strings(raw, min_len=min_len):
+        console.print(item)
+
+
+@analyze_app.command("hexdump")
+def analyze_hexdump_cmd(
+    data: Optional[str] = typer.Argument(None, help="Datos de entrada"),
+    file: Optional[Path] = typer.Option(None, "-f", "--file", help="Leer desde archivo"),
+    max_bytes: int = typer.Option(512, "-n", "--max-bytes", help="Máximo de bytes a mostrar"),
+) -> None:
+    raw = read_input(data=data, filepath=file)
+    console.print(analyze.hexdump(raw, max_bytes=max_bytes))
 
 
 if __name__ == "__main__":
