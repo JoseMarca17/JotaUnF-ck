@@ -31,3 +31,4 @@ def test_analyze_helpers():
     assert "|Hello|" in dump
     info = analyze.identify(b"72 111 108 97")
     assert "decimal (ASCII)" in info["encodings"]
+

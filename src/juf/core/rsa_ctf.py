@@ -281,3 +281,4 @@ def solve_rsa(n: int, e: int, c: int) -> RsaResult | None:
         return RsaResult(method=method, m=m, plaintext=long_to_bytes(m), p=p, q=q, d=d)
 
     return None
+

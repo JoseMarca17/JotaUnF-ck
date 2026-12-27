@@ -53,3 +53,4 @@ def test_affine_roundtrip():
 def test_bacon_roundtrip():
     enc = classic.bacon_encode(b"HELLO")
     assert classic.bacon_decode(enc) == b"HELLO"
+

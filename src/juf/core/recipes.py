@@ -110,3 +110,4 @@ def delete_recipe(name: str, path: Path = DEFAULT_RECIPES_FILE) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(recipes, indent=2, ensure_ascii=False), encoding="utf-8")
     return True
+

@@ -45,3 +45,4 @@ def long_str_to_bytes(data: bytes) -> bytes:
         return b"\x00"
     length = (value.bit_length() + 7) // 8
     return value.to_bytes(length, byteorder="big")
+

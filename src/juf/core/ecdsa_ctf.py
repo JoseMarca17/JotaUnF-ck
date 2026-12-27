@@ -161,3 +161,4 @@ def recover_nonce_and_privkey(n: int, z1: int, r: int, s1: int, z2: int, s2: int
     k = (diff_z * pow(diff_s, -1, n)) % n
     d = recover_privkey_from_nonce(n, z1, r, s1, k)
     return k, d
+

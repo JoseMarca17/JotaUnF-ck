@@ -264,7 +264,7 @@ def _repl_execute_slash(line: str) -> bool:
     raw_args = parts[1:]
 
     if cmd in ("/exit", "/quit", "/q"):
-        console.print("[dim]Nos vemos.[/dim]")
+        console.print("[dim]Que la fuerza te acompañe.[/dim]")
         return False
 
     if cmd == "/clear":

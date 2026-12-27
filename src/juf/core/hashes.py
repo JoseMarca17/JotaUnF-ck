@@ -87,3 +87,4 @@ def identify_hash(text: str) -> list[str]:
         matches.extend(hex_map.get(length, []))
 
     return matches
+

@@ -45,3 +45,4 @@ def test_decode_zlib_roundtrip():
     packed = zlib.compress(original)
     assert compression.is_zlib(packed)
     assert compression.decode_zlib(packed) == original
+

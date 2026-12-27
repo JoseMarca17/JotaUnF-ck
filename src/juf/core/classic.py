@@ -300,3 +300,4 @@ def bacon_decode(data: bytes) -> bytes:
             raise ValueError(f"Grupo Bacon invalido: {chunk!r}")
         out.append(_BACON_DEC[chunk])
     return "".join(out).encode("utf-8")
+

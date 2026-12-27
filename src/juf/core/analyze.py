@@ -124,3 +124,4 @@ def identify(data: bytes) -> dict[str, object]:
         "hashes": hash_matches,
         "encodings": hints,
     }
+
