@@ -56,7 +56,7 @@ def banner(version: str = "0.1.0", animate: bool = True) -> None:
         _color("[+]", (190, 90, 255), on)
         + f" v{version}  "
         + _color("::", (90, 90, 90), on)
-        + " by jota  "
+        + " by j0t4x17  "
         + _color("::", (90, 90, 90), on)
         + " CTF decision engine"
     )

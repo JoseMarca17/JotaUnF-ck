@@ -223,6 +223,6 @@ pytest -v
 
 <div align="center">
 
-Hecho para resolver CTFs más rápido y sin salir de la terminal — **by jota**.
+Hecho para resolver CTFs más rápido y sin salir de la terminal — **by j0t4x17**.
 
 </div>

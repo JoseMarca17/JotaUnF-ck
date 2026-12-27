@@ -191,19 +191,23 @@ def _print_repl_welcome() -> None:
     tips.append("magic", style="bold cyan")
     tips.append(" directo, o usa slash commands:\n", style="dim")
     tips.append("  /magic <txt>   ", style="bold bright_magenta")
-    tips.append("auto-detectar y pelar capas\n", style="white")
+    tips.append("auto-detectar y pelar capas (--crib, -f, -o)\n", style="white")
     tips.append("  /dec <fmt> <t> ", style="bold bright_magenta")
     tips.append("decodificar (b64, hex, dec, url, morse, gzip...)\n", style="white")
     tips.append("  /enc <fmt> <t> ", style="bold bright_magenta")
     tips.append("codificar o hashear (md5, sha256, b64, dec, hex...)\n", style="white")
+    tips.append("  /hash <alg> <t>", style="bold bright_magenta")
+    tips.append(" hashear flag o archivo (-f ruta)\n", style="white")
     tips.append("  /pipe \"a | b\"  ", style="bold bright_magenta")
     tips.append("cadena estilo CyberChef (ej. \"b64:dec | xor:k=42\")\n", style="white")
     tips.append("  /id <txt>      ", style="bold bright_magenta")
-    tips.append("identificar hash, encoding o magic bytes\n", style="white")
+    tips.append("identificar hash, encoding o magic bytes (-f ruta)\n", style="white")
     tips.append("  /list          ", style="bold bright_magenta")
     tips.append("ver todas las operaciones disponibles\n", style="white")
     tips.append("  /clear  /exit  ", style="bold bright_magenta")
-    tips.append("limpiar pantalla o salir", style="white")
+    tips.append("limpiar pantalla o salir\n", style="white")
+    tips.append("  Tip: ", style="dim")
+    tips.append("usa -f <archivo> para leer y -o <salida> para guardar.", style="dim cyan")
 
     console.print(
         Panel(
@@ -216,6 +220,40 @@ def _print_repl_welcome() -> None:
     )
 
 
+def _extract_repl_io(args: list[str]) -> tuple[list[str], Path | None, Path | None]:
+    """Extrae opciones -f/--file y -o/--out de los argumentos de un slash command."""
+    rest: list[str] = []
+    in_file: Path | None = None
+    out_file: Path | None = None
+    i = 0
+
+    while i < len(args):
+        token = args[i]
+        if token in ("-f", "--file"):
+            if i + 1 >= len(args):
+                raise ValueError(f"Falta la ruta despues de {token}")
+            in_file = Path(args[i + 1])
+            i += 2
+        elif token in ("-o", "--out"):
+            if i + 1 >= len(args):
+                raise ValueError(f"Falta la ruta despues de {token}")
+            out_file = Path(args[i + 1])
+            i += 2
+        else:
+            rest.append(token)
+            i += 1
+
+    return rest, in_file, out_file
+
+
+def _repl_read_bytes(tokens: list[str], in_file: Path | None) -> bytes:
+    """Lee bytes desde archivo (-f) o desde los tokens restantes del REPL."""
+    if in_file is not None:
+        return read_input(filepath=in_file)
+    text = " ".join(tokens)
+    return read_input(data=text or None)
+
+
 def _repl_execute_slash(line: str) -> bool:
     """Ejecuta un slash command dentro del REPL. Devuelve False para salir."""
     parts = shlex.split(line)
@@ -223,7 +261,7 @@ def _repl_execute_slash(line: str) -> bool:
         return True
 
     cmd = parts[0].lower()
-    args = parts[1:]
+    raw_args = parts[1:]
 
     if cmd in ("/exit", "/quit", "/q"):
         console.print("[dim]Nos vemos.[/dim]")
@@ -240,70 +278,93 @@ def _repl_execute_slash(line: str) -> bool:
         return True
 
     if cmd == "/list":
-        category = args[0] if args else None
+        category = raw_args[0] if raw_args else None
         _print_operations_table(category)
         return True
 
+    args, in_file, out_file = _extract_repl_io(raw_args)
+
     if cmd == "/magic":
-        if not args:
-            console.print("[yellow]Uso:[/yellow] /magic <texto> [--crib PREFIJO]")
-            return True
         crib: bytes | None = None
         if "--crib" in args:
             idx = args.index("--crib")
+            if idx + 1 >= len(args):
+                raise ValueError("Falta el valor despues de --crib")
             crib = args[idx + 1].encode("utf-8")
             args = args[:idx] + args[idx + 2:]
-        raw = " ".join(args).encode("utf-8")
+        if not args and in_file is None:
+            console.print("[yellow]Uso:[/yellow] /magic <texto> | -f <archivo> [--crib PREFIJO] [-o salida]")
+            return True
+        raw = _repl_read_bytes(args, in_file)
         results = magic.solve(raw, crib=crib)
+        if out_file is not None and results:
+            write_output(results[0].data, out_file)
+            console.print(f"[green][+][/green] Mejor resultado guardado en {out_file} ({len(results[0].data)} bytes)")
         _print_magic_table(results)
         return True
 
     if cmd == "/id":
-        if not args:
-            console.print("[yellow]Uso:[/yellow] /id <texto>")
+        if not args and in_file is None:
+            console.print("[yellow]Uso:[/yellow] /id <texto> | -f <archivo>")
             return True
-        _print_identify_panel(" ".join(args).encode("utf-8"))
+        _print_identify_panel(_repl_read_bytes(args, in_file))
         return True
 
     if cmd == "/dec":
-        if len(args) < 2:
-            console.print("[yellow]Uso:[/yellow] /dec <fmt> <texto>")
+        if len(args) < 1 or (len(args) < 2 and in_file is None):
+            console.print("[yellow]Uso:[/yellow] /dec <fmt> <texto> | /dec <fmt> -f <archivo> [-o salida]")
             return True
         fmt = args[0]
-        raw = " ".join(args[1:]).encode("utf-8")
+        raw = _repl_read_bytes(args[1:], in_file)
         out = registry.run_decode(fmt, raw)
-        console.print(Panel(_preview(out, limit=800), title=f"[green]dec:{fmt}[/green]", border_style="purple", box=box.ROUNDED))
+        if out_file is not None:
+            write_output(out, out_file)
+            console.print(f"[green][+][/green] Guardado en {out_file} ({len(out)} bytes)")
+        else:
+            console.print(Panel(_preview(out, limit=800), title=f"[green]dec:{fmt}[/green]", border_style="purple", box=box.ROUNDED))
         return True
 
     if cmd == "/enc":
-        if len(args) < 2:
-            console.print("[yellow]Uso:[/yellow] /enc <fmt> <texto>")
+        if len(args) < 1 or (len(args) < 2 and in_file is None):
+            console.print("[yellow]Uso:[/yellow] /enc <fmt> <texto> | /enc <fmt> -f <archivo> [-o salida]")
             return True
         fmt = args[0]
-        raw = " ".join(args[1:]).encode("utf-8")
+        raw = _repl_read_bytes(args[1:], in_file)
         out = registry.run_encode(fmt, raw)
-        console.print(Panel(_preview(out, limit=800), title=f"[green]enc:{fmt}[/green]", border_style="purple", box=box.ROUNDED))
+        if out_file is not None:
+            write_output(out, out_file)
+            console.print(f"[green][+][/green] Guardado en {out_file} ({len(out)} bytes)")
+        else:
+            console.print(Panel(_preview(out, limit=800), title=f"[green]enc:{fmt}[/green]", border_style="purple", box=box.ROUNDED))
         return True
 
     if cmd == "/hash":
-        if len(args) < 2:
-            console.print("[yellow]Uso:[/yellow] /hash <md5|sha1|sha256|sha512|blake2b|crc32> <texto>")
+        if len(args) < 1 or (len(args) < 2 and in_file is None):
+            console.print("[yellow]Uso:[/yellow] /hash <md5|sha1|sha256|sha512|blake2b|crc32> <texto> | -f <archivo>")
             return True
         algo = args[0]
-        raw = " ".join(args[1:]).encode("utf-8")
+        raw = _repl_read_bytes(args[1:], in_file)
         out = hashes.digest(raw, algo)
-        console.print(Panel(out.decode("ascii"), title=f"[green]hash:{algo}[/green]", border_style="purple", box=box.ROUNDED))
+        if out_file is not None:
+            write_output(out, out_file)
+            console.print(f"[green][+][/green] Guardado en {out_file} ({len(out)} bytes)")
+        else:
+            console.print(Panel(out.decode("ascii"), title=f"[green]hash:{algo}[/green]", border_style="purple", box=box.ROUNDED))
         return True
 
     if cmd == "/pipe":
-        if len(args) < 2:
-            console.print('[yellow]Uso:[/yellow] /pipe "b64:dec | xor:k=42" <texto>')
+        if len(args) < 1 or (len(args) < 2 and in_file is None):
+            console.print('[yellow]Uso:[/yellow] /pipe "b64:dec | xor:k=42" <texto> | -f <archivo> [-o salida]')
             return True
         spec = args[0]
-        raw = " ".join(args[1:]).encode("utf-8")
+        raw = _repl_read_bytes(args[1:], in_file)
         final_out, trace = recipes.execute_recipe(raw, spec)
         _print_trace_table(trace)
-        console.print(Panel(_preview(final_out, limit=800), title="[green]resultado final[/green]", border_style="purple", box=box.ROUNDED))
+        if out_file is not None:
+            write_output(final_out, out_file)
+            console.print(f"[green][+][/green] Resultado guardado en {out_file} ({len(final_out)} bytes)")
+        else:
+            console.print(Panel(_preview(final_out, limit=800), title="[green]resultado final[/green]", border_style="purple", box=box.ROUNDED))
         return True
 
     console.print(f"[red][-][/red] Comando desconocido: {cmd}. Escribe [cyan]/help[/cyan].")
