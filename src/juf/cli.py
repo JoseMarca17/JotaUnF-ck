@@ -380,7 +380,7 @@ def _interactive_repl() -> None:
             console.print("[purple]╭─[/purple] [bold bright_magenta]juf[/bold bright_magenta] [dim]• magic / slash cmd[/dim]")
             line = input("╰─❯ ").strip()
         except (EOFError, KeyboardInterrupt):
-            console.print("\n[dim]Nos vemos.[/dim]")
+            console.print("\n[dim]Que la fuerza te acompañe.[/dim]")
             break
 
         if not line:
